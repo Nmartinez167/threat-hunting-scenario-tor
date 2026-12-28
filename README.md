@@ -1,8 +1,8 @@
 <div align="center">
 
-# 🕵️ Threat Hunt Report: Unauthorized Tor Browser Usage
+# 🕵️ Threat Hunt: Unauthorized Tor Browser Usage
 
-**Hunting for Tor Browser activity on a corporate endpoint with Microsoft Defender for Endpoint and KQL.**
+**Hunting for Tor Browser on a Windows 11 VM with Microsoft Defender for Endpoint, forensic evidence and KQL.**
 
 <img src="https://img.shields.io/badge/Defender_for_Endpoint-0078D4?style=for-the-badge&logo=microsoft&logoColor=white" alt="Microsoft Defender for Endpoint" />
 <img src="https://img.shields.io/badge/KQL-3D3D3D?style=for-the-badge&logo=kusto&logoColor=white" alt="KQL" />
@@ -11,145 +11,143 @@
 
 </div>
 
----
-
-## 🧰 Tools & Platforms
-
-- **Windows 10 virtual machines** running in Microsoft Azure
-- **Microsoft Defender for Endpoint** (EDR) for endpoint telemetry
-- **Kusto Query Language (KQL)** for searching the logs
-- **Tor Browser**, the application being hunted
+> **🚧 Status: in progress.** The forensic evidence confirms Tor Browser was installed and opened. The next step is running the KQL queries below to check for connections to the Tor network.
 
 ---
 
 ## 📖 Scenario
 
-Management suspects that employees are using the Tor Browser to get around network security controls. There are two warning signs:
+In this lab scenario, management suspects that employees are using Tor Browser to get around network security controls. There are two warning signs:
 
 - 🌐 Network logs show **unusual encrypted traffic** and **connections to known Tor entry nodes**
 - 💬 Anonymous reports say employees have been **discussing ways to reach blocked sites** during work hours
 
-**Goal:** find any Tor usage, investigate related activity and report the findings to management.
+**Goal:** find any Tor usage, work out what happened and report the findings.
 
 ---
 
-## 🎯 Hunt Plan
+## 📌 Findings So Far
 
-| Table | What I Looked For |
+| Question | Answer | Evidence |
+| :-- | :-: | :-- |
+| Was Tor Browser installed? | ✅ Yes | Prefetch |
+| Was it opened? | ✅ Yes | Prefetch and registry |
+| Was it running at collection? | ❌ No | Process list |
+| Did it connect to the Tor network? | ⏳ Not confirmed | Needs `DeviceNetworkEvents` |
+
+---
+
+## 🧰 Tools
+
+- **Windows 11 VM** in Microsoft Azure, onboarded to Defender for Endpoint in [an earlier lab](https://github.com/Nmartinez167/defender-vm-isolation)
+- **Defender investigation package** for forensic evidence from the VM
+- **Kusto Query Language (KQL)** for searching Defender's logs
+
+---
+
+## 🔎 Part 1: Forensic Evidence
+
+I used **Collect Investigation Package** in Defender on `nelson-mde-test` and looked for traces of Tor.
+
+### Prefetch: What Ran and When
+
+Windows creates a prefetch file when a program runs, which helps it start faster next time. That also makes it useful evidence, because it records run times and the files a program loaded.
+
+| Prefetch file | What it showed |
 | :-- | :-- |
-| `DeviceFileEvents` | Files with "tor" in the name, such as `tor.exe` and `firefox.exe` from the Tor bundle |
-| `DeviceProcessEvents` | Signs the Tor Browser was installed or launched |
-| `DeviceNetworkEvents` | Outbound connections over ports Tor is known to use |
+| `TOR-BROWSER-WINDOWS-X86_64-PO-C7FC6E7B.pf` | The installer ran **once**, from the Downloads folder |
+| `FIREFOX.EXE-35FCF642.pf` | `firefox.exe` ran from `Desktop\Tor Browser\Browser` |
+
+**Why `firefox.exe` matters:** Tor Browser is built on Firefox and uses the same file name. The name alone could look harmless, but the `Tor Browser` folder gives it away.
+
+### Registry: Confirming It
+
+The Background Activity Moderator (BAM) part of the registry also records programs that have run. It listed both files:
+
+```text
+...\Downloads\tor-browser-windows-x86_64-portable-16.0.4.exe
+...\Desktop\Tor Browser\Browser\firefox.exe
+```
+
+Two separate sources agree, which makes the finding stronger.
+
+### Timeline
+
+| Time (UTC) | Event | Source |
+| :-: | :-- | :-- |
+| Dec 27, 2026, 17:04:35 | 📦 Tor Browser 16.0.4 installer run | Prefetch |
+| Dec 27, 2026, 17:05:06 | 🚀 Tor Browser first opened, 31 seconds later | Prefetch |
+| Dec 27, 2026, 17:40:07 | 🕐 Last recorded Tor Browser activity | BAM |
+| Dec 28, 2026, 15:54 | 🔎 Investigation package collected; Tor Browser not running | Process list |
+
+### What This Doesn't Prove
+
+- **Network use.** The package shows connections only at the moment it was collected, and Tor wasn't running then.
+- **Which sites were visited.** Nothing in the evidence shows this.
+- **How it was installed.** The evidence shows the installer ran, but not which options were used.
 
 ---
 
-## 🔎 Investigation
+## 📊 Part 2: KQL Hunt (Next Step)
 
-> Replace `YOUR-VM-NAME` and `YOUR-USERNAME` in the queries below with your lab VM's name and the account you tested with.
+Defender's logs can answer what the package couldn't. These are the queries I'll use, limited to the time around the known activity.
 
-### 1. Searching `DeviceFileEvents`
+### 1. Files: `DeviceFileEvents`
 
-I searched for files with "tor" in the name. The results show that the user downloaded a **Tor Browser installer**, then many Tor-related files appeared on the desktop, followed by a new file named **`tor-shopping-list.txt`**.
-
-- 🕐 **First event:** `YYYY-MM-DD HH:MM:SS UTC`
-- 📄 **`tor-shopping-list.txt` created:** `YYYY-MM-DD HH:MM:SS UTC`
+**Looking for:** the download, the Tor files and anything the user created afterward.
 
 ```kql
-let TargetDevice = "YOUR-VM-NAME";
-let TargetUser = "YOUR-USERNAME";
 DeviceFileEvents
-| where DeviceName == TargetDevice
-| where InitiatingProcessAccountName == TargetUser
-| where FileName contains "tor"
-| order by Timestamp desc
-| project Timestamp, DeviceName, ActionType, FileName, FolderPath, SHA256, Account = InitiatingProcessAccountName
+| where DeviceName == "nelson-mde-test"
+| where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
+| where FileName contains "tor" or FolderPath contains "Tor Browser"
+| project Timestamp, ActionType, FileName, FolderPath, SHA256
+| order by Timestamp asc
 ```
 
-<!-- 📸 <img width="1200" alt="DeviceFileEvents results" src="YOUR_IMAGE_LINK" /> -->
+### 2. Processes: `DeviceProcessEvents`
 
----
-
-### 2. Searching `DeviceProcessEvents` for the Installation
-
-I searched for any command line that ran the Tor Browser installer. The results show the installer was run with the **`/S` (silent) switch**, which installs it without showing any windows or prompts.
-
-- 🕐 **Installed:** `YYYY-MM-DD HH:MM:SS UTC`
-- 📦 **Installer:** `tor-browser-windows-x86_64-portable-<version>.exe`
+**Looking for:** the installer's command line, and whether `tor.exe` started.
 
 ```kql
-let TargetDevice = "YOUR-VM-NAME";
 DeviceProcessEvents
-| where DeviceName == TargetDevice
-| where ProcessCommandLine contains "tor-browser"
-| project Timestamp, DeviceName, AccountName, ActionType, FileName, FolderPath, SHA256, ProcessCommandLine
+| where DeviceName == "nelson-mde-test"
+| where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
+| where FileName startswith "tor-browser" or FileName =~ "tor.exe" or FolderPath contains "Tor Browser"
+| project Timestamp, FileName, FolderPath, ProcessCommandLine, SHA256
+| order by Timestamp asc
 ```
 
-<!-- 📸 <img width="1200" alt="Silent install results" src="YOUR_IMAGE_LINK" /> -->
+### 3. Network: `DeviceNetworkEvents`
 
----
-
-### 3. Searching `DeviceProcessEvents` for Tor Being Launched
-
-Next I checked whether the user actually opened the browser. The results show **`tor.exe`** and **`firefox.exe`** (the Tor Browser) starting, with several more processes launched afterward.
-
-- 🕐 **First launch:** `YYYY-MM-DD HH:MM:SS UTC`
+**Looking for:** successful connections made by Tor Browser. This is the query that would confirm Tor was actually used.
 
 ```kql
-let TargetDevice = "YOUR-VM-NAME";
-DeviceProcessEvents
-| where DeviceName == TargetDevice
-| where FileName has_any ("tor.exe", "firefox.exe", "tor-browser.exe")
-| order by Timestamp desc
-| project Timestamp, DeviceName, AccountName, ActionType, FileName, FolderPath, SHA256, ProcessCommandLine
-```
-
-<!-- 📸 <img width="1200" alt="Tor process launch results" src="YOUR_IMAGE_LINK" /> -->
-
----
-
-### 4. Searching `DeviceNetworkEvents` for Tor Connections
-
-Finally, I looked for network connections made by the Tor processes over known Tor ports. The results confirm that **`tor.exe` connected to a remote Tor node** along with several other outbound connections.
-
-- 🕐 **First connection:** `YYYY-MM-DD HH:MM:SS UTC`
-- 🌍 **Remote IP / port:** `x.x.x.x : 9001`
-
-```kql
-let TargetDevice = "YOUR-VM-NAME";
 DeviceNetworkEvents
-| where DeviceName == TargetDevice
-| where InitiatingProcessAccountName != "system"
-| where InitiatingProcessFileName in~ ("tor.exe", "firefox.exe")
-| where RemotePort in (9001, 9030, 9040, 9050, 9051, 9150, 80, 443)
-| order by Timestamp desc
-| project Timestamp, DeviceName, InitiatingProcessAccountName, ActionType, RemoteIP, RemotePort, RemoteUrl, InitiatingProcessFileName, InitiatingProcessFolderPath
+| where DeviceName == "nelson-mde-test"
+| where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
+| where InitiatingProcessFileName =~ "tor.exe" or InitiatingProcessFolderPath contains "Tor Browser"
+| project Timestamp, ActionType, RemoteIP, RemotePort, RemoteUrl, InitiatingProcessFileName
+| order by Timestamp asc
 ```
 
-<!-- 📸 <img width="1200" alt="Tor network connection results" src="YOUR_IMAGE_LINK" /> -->
+---
+
+## 🚨 Recommended Response
+
+If this were a real workplace computer, I would:
+
+1. **Finish the network check** to find out whether Tor was used or only opened.
+2. **Report the findings** to the user's manager and the security team, separating what is proven from what isn't.
+3. **Isolate the device** if there were signs of data leaving or malware. I tested this in my [VM isolation lab](https://github.com/Nmartinez167/defender-vm-isolation).
+4. **Remove Tor Browser and block it** with application control, so it can't be run again.
 
 ---
 
-## 🗓️ Timeline of Events
+## 🎯 Skills Demonstrated
 
-| Time (UTC) | Event | Details |
-| :-- | :-- | :-- |
-| `HH:MM:SS` | 📥 **Download** | Tor Browser installer downloaded to the Downloads folder |
-| `HH:MM:SS` | 📦 **Silent install** | Installer run with `/S`; Tor files written to the desktop |
-| `HH:MM:SS` | ▶️ **Launch** | `tor.exe` and `firefox.exe` started |
-| `HH:MM:SS` | 🌐 **Tor connection** | `tor.exe` connected to a Tor node on port `9001` |
-| `HH:MM:SS` | 🌐 **More connections** | Further outbound traffic over Tor and HTTPS ports |
-| `HH:MM:SS` | 📄 **File created** | `tor-shopping-list.txt` created on the desktop |
-
----
-
-## 📝 Summary
-
-The user on **`YOUR-VM-NAME`** installed the Tor Browser silently, opened it and used it to connect to the Tor network. The process and network events show the browser was actively used for anonymous browsing, not just installed. Creating `tor-shopping-list.txt` suggests the user was keeping a list of things to look up or buy through Tor.
-
----
-
-## 🚨 Response Taken
-
-- ✅ Confirmed Tor usage on endpoint **`YOUR-VM-NAME`** by user **`YOUR-USERNAME`**
-- 🔒 **Isolated the device** in Microsoft Defender for Endpoint
-- 📣 **Notified the user's direct manager** with the findings
+- Finding evidence of program use in Windows Prefetch and the registry
+- Confirming a finding with more than one source
+- Building a timeline from forensic evidence
+- Writing KQL queries for file, process and network activity
+- Separating what the evidence proves from what it doesn't
