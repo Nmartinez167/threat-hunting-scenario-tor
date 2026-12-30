@@ -11,8 +11,6 @@
 
 </div>
 
-> **🚧 Status: in progress.** Tor Browser was installed, opened and **connected to the Tor network**. The file and process queries below are still to be run to fill in the details.
-
 ---
 
 ## 📖 Scenario
@@ -26,11 +24,12 @@ In this lab scenario, management suspects that employees are using Tor Browser t
 
 ---
 
-## 📌 Findings So Far
+## 📌 Findings
 
 | Question | Answer | Evidence |
 | :-- | :-: | :-- |
-| Was Tor Browser installed? | ✅ Yes | Prefetch |
+| Was Tor Browser downloaded? | ✅ Yes | `DeviceFileEvents` |
+| Was it installed? | ✅ Yes, not silently | Prefetch and `DeviceProcessEvents` |
 | Was it opened? | ✅ Yes | Prefetch and registry |
 | Was it running at collection? | ❌ No | Process list |
 | Did it connect to the Tor network? | ✅ Yes | `DeviceNetworkEvents` |
@@ -75,13 +74,57 @@ Two separate sources agree, which makes the finding stronger.
 
 - **Network use.** The package shows connections only at the moment it was collected, and Tor wasn't running then. I checked this separately in [Part 2](#network-devicenetworkevents).
 - **Which sites were visited.** Nothing in the evidence shows this.
-- **How it was installed.** The evidence shows the installer ran, but not which options were used.
+- **How it was installed.** The package shows the installer ran, but not which options were used. Defender's [process logs](#processes-deviceprocessevents) filled that in.
 
 ---
 
 ## 📊 Part 2: KQL Hunt
 
 Defender's logs can answer what the package couldn't. I limited the queries to the time around the known activity.
+
+### Files: `DeviceFileEvents`
+
+**Looking for:** when the Tor Browser installer was downloaded.
+
+```kql
+DeviceFileEvents
+| where DeviceName =~ "nelson-mde-test"
+| where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
+| where FileName startswith "tor-browser" or FileName contains "shopping"
+| project Timestamp, ActionType, FileName, FolderPath
+| order by Timestamp asc
+```
+
+<p align="center">
+  <img width="800" alt="Defender file event showing the Tor Browser installer appearing in the Downloads folder at 11:04:22 AM" src="file-download.png" />
+  <br />
+  <sub><i>The installer appeared in Downloads at 11:04:22 AM US Central (17:04:22 UTC).</i></sub>
+</p>
+
+The first event is `FileRenamed`, not `FileCreated`. Browsers usually save a download under a temporary name and rename it when it finishes, so this most likely marks **the moment the download completed**. The installer was run 13 seconds later.
+
+### Processes: `DeviceProcessEvents`
+
+**Looking for:** how the installer was run, and whether `tor.exe` started.
+
+```kql
+DeviceProcessEvents
+| where DeviceName =~ "nelson-mde-test"
+| where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
+| where FileName startswith "tor-browser" or FileName =~ "tor.exe"
+| project Timestamp, FileName, ProcessCommandLine
+| order by Timestamp asc
+```
+
+<p align="center">
+  <img width="800" alt="Defender record showing the Tor Browser installer run at 11:04:35 AM with no extra options" src="process-installer.png" />
+  <br />
+  <sub><i>The installer ran at 11:04:35 AM US Central (17:04:35 UTC).</i></sub>
+</p>
+
+- **The time matches.** Defender and Prefetch both show the installer running at 17:04:35 UTC.
+- **It wasn't a silent install.** The command line has no options after the file name. A silent install would normally show `/S`.
+- **`tor.exe` started too.** This is the program that makes the connections to the Tor network.
 
 ### Network: `DeviceNetworkEvents`
 
@@ -134,46 +177,29 @@ DeviceNetworkEvents
 
 `tor.exe` connected to **four outside addresses**, starting **21 seconds** after the browser was first opened.
 
-### Still to Run: Files, `DeviceFileEvents`
-
-**Looking for:** the download, the Tor files and anything the user created afterward.
-
-```kql
-DeviceFileEvents
-| where DeviceName =~ "nelson-mde-test"
-| where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
-| where FileName contains "tor" or FolderPath contains "Tor Browser"
-| project Timestamp, ActionType, FileName, FolderPath, SHA256
-| order by Timestamp asc
-```
-
-### Still to Run: Processes, `DeviceProcessEvents`
-
-**Looking for:** the installer's command line, and when `tor.exe` started.
-
-```kql
-DeviceProcessEvents
-| where DeviceName =~ "nelson-mde-test"
-| where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
-| where FileName startswith "tor-browser" or FileName =~ "tor.exe" or FolderPath contains "Tor Browser"
-| project Timestamp, FileName, FolderPath, ProcessCommandLine, SHA256
-| order by Timestamp asc
-```
-
 ---
 
 ## 🕒 Timeline
 
-It took **less than a minute** to go from running the installer to being connected to Tor.
+It took **just over a minute** to go from a finished download to being connected to Tor.
 
 | Time (UTC) | Event | Source |
 | :-: | :-- | :-- |
-| Dec 27, 2026, 17:04:35 | 📦 Tor Browser 16.0.4 installer run | Prefetch |
+| Dec 27, 2026, 17:04:22 | 📥 Installer saved to the Downloads folder | `DeviceFileEvents` |
+| Dec 27, 2026, 17:04:35 | 📦 Tor Browser 16.0.4 installer run | Prefetch and `DeviceProcessEvents` |
 | Dec 27, 2026, 17:05:06 | 🚀 Tor Browser first opened, 31 seconds later | Prefetch |
 | Dec 27, 2026, 17:05:17 | 🔌 Tor Browser started listening on the VM itself | `DeviceNetworkEvents` |
 | Dec 27, 2026, 17:05:27 | 🌐 **First connection to the Tor network** | `DeviceNetworkEvents` |
 | Dec 27, 2026, 17:40:07 | 🕐 Last recorded Tor Browser activity | BAM |
 | Dec 28, 2026, 15:54 | 🔎 Investigation package collected; Tor Browser not running | Process list |
+
+---
+
+## 📝 Conclusion
+
+**Tor Browser was downloaded, installed, opened and connected to the Tor network** on `nelson-mde-test`. Files, processes, network activity and Windows' own records all tell the same story.
+
+The evidence doesn't show which sites were visited or why Tor was used. In a real case, those would be the next questions to answer.
 
 ---
 
