@@ -71,15 +71,6 @@ The Background Activity Moderator (BAM) part of the registry also records progra
 
 Two separate sources agree, which makes the finding stronger.
 
-### Timeline
-
-| Time (UTC) | Event | Source |
-| :-: | :-- | :-- |
-| Dec 27, 2026, 17:04:35 | 📦 Tor Browser 16.0.4 installer run | Prefetch |
-| Dec 27, 2026, 17:05:06 | 🚀 Tor Browser first opened, 31 seconds later | Prefetch |
-| Dec 27, 2026, 17:40:07 | 🕐 Last recorded Tor Browser activity | BAM |
-| Dec 28, 2026, 15:54 | 🔎 Investigation package collected; Tor Browser not running | Process list |
-
 ### What This Doesn't Prove
 
 - **Network use.** The package shows connections only at the moment it was collected, and Tor wasn't running then. I checked this separately in [Part 2](#network-devicenetworkevents).
@@ -121,6 +112,28 @@ DeviceNetworkEvents
 
 The random-looking web addresses are also typical of Tor, which makes up names to look like ordinary web traffic. They are **not** sites the user visited.
 
+**When did it first connect?**
+
+To find out, I kept only successful outside connections made by `tor.exe` and grouped them by address:
+
+```kql
+DeviceNetworkEvents
+| where DeviceName =~ "nelson-mde-test"
+| where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
+| where InitiatingProcessFileName =~ "tor.exe" and ActionType == "ConnectionSuccess"
+| where RemoteIP !startswith "127."
+| summarize Connections = count(), FirstSeen = min(Timestamp), LastSeen = max(Timestamp) by RemoteIP, RemotePort
+| order by FirstSeen asc
+```
+
+<p align="center">
+  <img width="800" alt="Query result listing the outside addresses tor.exe connected to, with the first connection at 11:05:27 AM" src="network-first-connection.png" />
+  <br />
+  <sub><i>First connection at 11:05:27 AM US Central (17:05:27 UTC).</i></sub>
+</p>
+
+`tor.exe` connected to **four outside addresses**, starting **21 seconds** after the browser was first opened.
+
 ### Still to Run: Files, `DeviceFileEvents`
 
 **Looking for:** the download, the Tor files and anything the user created afterward.
@@ -146,6 +159,21 @@ DeviceProcessEvents
 | project Timestamp, FileName, FolderPath, ProcessCommandLine, SHA256
 | order by Timestamp asc
 ```
+
+---
+
+## 🕒 Timeline
+
+It took **less than a minute** to go from running the installer to being connected to Tor.
+
+| Time (UTC) | Event | Source |
+| :-: | :-- | :-- |
+| Dec 27, 2026, 17:04:35 | 📦 Tor Browser 16.0.4 installer run | Prefetch |
+| Dec 27, 2026, 17:05:06 | 🚀 Tor Browser first opened, 31 seconds later | Prefetch |
+| Dec 27, 2026, 17:05:17 | 🔌 Tor Browser started listening on the VM itself | `DeviceNetworkEvents` |
+| Dec 27, 2026, 17:05:27 | 🌐 **First connection to the Tor network** | `DeviceNetworkEvents` |
+| Dec 27, 2026, 17:40:07 | 🕐 Last recorded Tor Browser activity | BAM |
+| Dec 28, 2026, 15:54 | 🔎 Investigation package collected; Tor Browser not running | Process list |
 
 ---
 
