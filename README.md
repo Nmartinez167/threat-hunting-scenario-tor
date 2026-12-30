@@ -11,7 +11,7 @@
 
 </div>
 
-> **🚧 Status: in progress.** The forensic evidence confirms Tor Browser was installed and opened. The next step is running the KQL queries below to check for connections to the Tor network.
+> **🚧 Status: in progress.** Tor Browser was installed, opened and **connected to the Tor network**. The file and process queries below are still to be run to fill in the details.
 
 ---
 
@@ -33,7 +33,7 @@ In this lab scenario, management suspects that employees are using Tor Browser t
 | Was Tor Browser installed? | ✅ Yes | Prefetch |
 | Was it opened? | ✅ Yes | Prefetch and registry |
 | Was it running at collection? | ❌ No | Process list |
-| Did it connect to the Tor network? | ⏳ Not confirmed | Needs `DeviceNetworkEvents` |
+| Did it connect to the Tor network? | ✅ Yes | `DeviceNetworkEvents` |
 
 ---
 
@@ -82,52 +82,68 @@ Two separate sources agree, which makes the finding stronger.
 
 ### What This Doesn't Prove
 
-- **Network use.** The package shows connections only at the moment it was collected, and Tor wasn't running then.
+- **Network use.** The package shows connections only at the moment it was collected, and Tor wasn't running then. I checked this separately in [Part 2](#network-devicenetworkevents).
 - **Which sites were visited.** Nothing in the evidence shows this.
 - **How it was installed.** The evidence shows the installer ran, but not which options were used.
 
 ---
 
-## 📊 Part 2: KQL Hunt (Next Step)
+## 📊 Part 2: KQL Hunt
 
-Defender's logs can answer what the package couldn't. These are the queries I'll use, limited to the time around the known activity.
+Defender's logs can answer what the package couldn't. I limited the queries to the time around the known activity.
 
-### 1. Files: `DeviceFileEvents`
+### Network: `DeviceNetworkEvents`
+
+**Looking for:** successful connections made by Tor Browser.
+
+```kql
+DeviceNetworkEvents
+| where DeviceName =~ "nelson-mde-test"
+| where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
+| where InitiatingProcessFileName =~ "tor.exe" or InitiatingProcessFolderPath contains "Tor Browser"
+| project Timestamp, ActionType, RemoteIP, RemotePort, RemoteUrl, InitiatingProcessFileName
+| order by Timestamp asc
+```
+
+<p align="center">
+  <img width="800" alt="DeviceNetworkEvents results showing successful connections by tor.exe on ports 443 and 9001, and firefox.exe connecting to 127.0.0.1 on port 9150" src="network-events.png" />
+  <br />
+  <sub><i>Five of the 18 results. Tor Browser connected successfully.</i></sub>
+</p>
+
+✅ **Confirmed:** Tor Browser didn't just open, it connected. The query returned **18 events**, and three details stand out:
+
+| What I saw | Why it matters |
+| :-- | :-- |
+| `tor.exe` connected on port `9001` | This port is commonly used by Tor relays, the servers that pass Tor traffic along |
+| `tor.exe` also connected on port `443` | This is the normal port for secure websites, so blocking `9001` alone wouldn't stop Tor |
+| `firefox.exe` connected to `127.0.0.1` on port `9150` | This is Tor Browser passing its traffic to the Tor program on the same computer |
+
+The random-looking web addresses are also typical of Tor, which makes up names to look like ordinary web traffic. They are **not** sites the user visited.
+
+### Still to Run: Files, `DeviceFileEvents`
 
 **Looking for:** the download, the Tor files and anything the user created afterward.
 
 ```kql
 DeviceFileEvents
-| where DeviceName == "nelson-mde-test"
+| where DeviceName =~ "nelson-mde-test"
 | where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
 | where FileName contains "tor" or FolderPath contains "Tor Browser"
 | project Timestamp, ActionType, FileName, FolderPath, SHA256
 | order by Timestamp asc
 ```
 
-### 2. Processes: `DeviceProcessEvents`
+### Still to Run: Processes, `DeviceProcessEvents`
 
-**Looking for:** the installer's command line, and whether `tor.exe` started.
+**Looking for:** the installer's command line, and when `tor.exe` started.
 
 ```kql
 DeviceProcessEvents
-| where DeviceName == "nelson-mde-test"
+| where DeviceName =~ "nelson-mde-test"
 | where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
 | where FileName startswith "tor-browser" or FileName =~ "tor.exe" or FolderPath contains "Tor Browser"
 | project Timestamp, FileName, FolderPath, ProcessCommandLine, SHA256
-| order by Timestamp asc
-```
-
-### 3. Network: `DeviceNetworkEvents`
-
-**Looking for:** successful connections made by Tor Browser. This is the query that would confirm Tor was actually used.
-
-```kql
-DeviceNetworkEvents
-| where DeviceName == "nelson-mde-test"
-| where Timestamp between (datetime(2026-12-27 16:30:00) .. datetime(2026-12-27 18:00:00))
-| where InitiatingProcessFileName =~ "tor.exe" or InitiatingProcessFolderPath contains "Tor Browser"
-| project Timestamp, ActionType, RemoteIP, RemotePort, RemoteUrl, InitiatingProcessFileName
 | order by Timestamp asc
 ```
 
@@ -137,10 +153,10 @@ DeviceNetworkEvents
 
 If this were a real workplace computer, I would:
 
-1. **Finish the network check** to find out whether Tor was used or only opened.
+1. **Look for the reason** Tor was used, and whether any data was moved.
 2. **Report the findings** to the user's manager and the security team, separating what is proven from what isn't.
 3. **Isolate the device** if there were signs of data leaving or malware. I tested this in my [VM isolation lab](https://github.com/Nmartinez167/defender-vm-isolation).
-4. **Remove Tor Browser and block it** with application control, so it can't be run again.
+4. **Remove Tor Browser and block it** with application control, since blocking ports alone isn't enough.
 
 ---
 
