@@ -177,6 +177,31 @@ DeviceNetworkEvents
 
 `tor.exe` connected to **four outside addresses**, starting **21 seconds** after the browser was first opened.
 
+**Where were those addresses?**
+
+I ran one more query to look up the location of each one:
+
+```kql
+DeviceNetworkEvents
+| where Timestamp > ago(30d)
+| where DeviceName =~ "nelson-mde-test"
+| where InitiatingProcessFileName =~ "tor.exe" and ActionType == "ConnectionSuccess"
+| where RemoteIPType == "Public"
+| extend geo = geo_info_from_ip_address(RemoteIP)
+| summarize Connections = count(), FirstSeen = min(Timestamp)
+         by RemoteIP, RemotePort, Country = tostring(geo.country), City = tostring(geo.city)
+| order by FirstSeen asc
+```
+
+<p align="center">
+  <img width="800" alt="Locations of addresses tor.exe connected to: two in the United States, one of them in Chicago, and one in Almere Stad in the Netherlands" src="network-locations.png" />
+  <br />
+  <sub><i>Three of the four addresses: two in the United States and one in the Netherlands.</i></sub>
+</p>
+
+- **These are not the sites that were visited.** Tor passes traffic through several servers, and the VM's logs only show the ones it contacted directly. Locations are also approximate.
+- **The counts are lower than in the last query.** This one keeps only records that Defender labeled as public addresses, which is a stricter filter.
+
 ---
 
 ## 🕒 Timeline
